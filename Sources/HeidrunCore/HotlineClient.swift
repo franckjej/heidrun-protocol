@@ -370,6 +370,15 @@ public protocol HotlineClient: Sendable {
         resourceForkOffset: UInt32
     ) async throws -> TransferHandle
 
+    /// Begin downloading a file `dataForkOffset` bytes in (zero for a fresh
+    /// download). Offsets over 4 GiB need `largeFilesEnabled`; without it
+    /// this throws `HotlineError.notImplemented`.
+    func startDownload(
+        at path: RemotePath,
+        name: String,
+        resumingAt dataForkOffset: UInt64
+    ) async throws -> TransferHandle
+
     /// Begin downloading a folder as a stream of files.
     func startFolderDownload(at path: RemotePath, name: String) async throws -> TransferHandle
 
@@ -504,6 +513,21 @@ extension HotlineClient {
     /// large-file capability. The production clients store the negotiated
     /// value and override this.
     public var largeFilesEnabled: Bool { get async { false } }
+
+    /// Default for conformers without 64-bit offsets.
+    public func startDownload(
+        at path: RemotePath,
+        name: String,
+        resumingAt dataForkOffset: UInt64
+    ) async throws -> TransferHandle {
+        guard let legacyOffset = UInt32(exactly: dataForkOffset) else { throw HotlineError.notImplemented }
+        return try await startDownload(
+            at: path,
+            name: name,
+            dataForkOffset: legacyOffset,
+            resourceForkOffset: 0
+        )
+    }
 
     #if canImport(Network)
     /// Default no-op for clients that don't drive transfers (test
