@@ -33,6 +33,11 @@ public actor HotlineNetworkClient: HotlineClient {
     /// is decoded — no race with concurrent sends.
     private(set) var stringEncoding: String.Encoding
     let connectionSettings: ConnectionSettings
+    private let sendsKeepalive: Bool
+
+    var isKeepaliveRunning: Bool {
+        get async { await engine.isKeepaliveRunning }
+    }
 
     private var connectionSocket: UInt16 = 0
     private var protocolVersion: Int = 0
@@ -93,11 +98,15 @@ public actor HotlineNetworkClient: HotlineClient {
     /// Open a TCP connection, perform the Hotline magic-byte handshake,
     /// and return a ready-to-use client. The caller still has to call
     /// `login(...)` to get past the server's auth gate.
+    ///
+    /// `sendsKeepalive: false` skips the periodic TX 500 ping; server
+    /// pings are still answered.
     public static func connect(
         settings: ConnectionSettings,
         stringEncoding: String.Encoding = .macOSRoman,
         trustEvaluator: CertificateTrustEvaluator? = nil,
-        packetObserver: PacketObserver? = nil
+        packetObserver: PacketObserver? = nil,
+        sendsKeepalive: Bool = true
     ) async throws -> HotlineNetworkClient {
         let host = NWEndpoint.Host(settings.address)
         guard let port = NWEndpoint.Port(rawValue: settings.port) else {
@@ -186,7 +195,8 @@ public actor HotlineNetworkClient: HotlineClient {
             queue: queue,
             engine: engine,
             settings: effectiveSettings,
-            stringEncoding: stringEncoding
+            stringEncoding: stringEncoding,
+            sendsKeepalive: sendsKeepalive
         )
         await engine.start()
         return client
@@ -213,8 +223,10 @@ public actor HotlineNetworkClient: HotlineClient {
         queue: DispatchQueue,
         engine: HotlineProtocolEngine,
         settings: ConnectionSettings,
-        stringEncoding: String.Encoding
+        stringEncoding: String.Encoding,
+        sendsKeepalive: Bool
     ) {
+        self.sendsKeepalive = sendsKeepalive
         self.connection = connection
         self.queue = queue
         self.engine = engine
@@ -340,7 +352,9 @@ public actor HotlineNetworkClient: HotlineClient {
         // Start the heartbeat now that the server has authenticated us.
         // Pre-login pings would either be ignored or treated as a
         // protocol violation depending on the server.
-        await engine.startKeepalive()
+        if sendsKeepalive {
+            await engine.startKeepalive()
+        }
     }
 
     public func agreeToAgreement(nickname: String, icon: UInt16, emoji: String? = nil) async throws {

@@ -75,6 +75,8 @@ public actor HotlineProtocolEngine {
     public var selfPrivilegesValue: UserPrivileges { selfPrivileges }
     public var isTorn: Bool { torn }
 
+    var isKeepaliveRunning: Bool { pingTask != nil }
+
     // MARK: - Lifecycle
 
     /// Start the read loop. Call once after the client has finished its
