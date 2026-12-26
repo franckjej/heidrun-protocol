@@ -34,6 +34,9 @@ public actor HotlineProtocolEngine {
 
     private var nextTaskNumber: UInt32 = 1
     private var pendingReplies: [UInt32: CheckedContinuation<[PacketField], Error>] = [:]
+    /// Private chats we asked to join, by task number. Not in
+    /// `pendingReplies`: heidrun-server never answers a join.
+    private var pendingJoins: [UInt32: ChatID] = [:]
     /// Latest public/main chat topic (TX 119 with Chat ID 0). Owned here
     /// because the read loop is what sees it — clients read via the
     /// `publicChatSubject` accessor when assembling `connectionInfo`.
@@ -199,6 +202,12 @@ public actor HotlineProtocolEngine {
             return
         }
 
+        // Pushes carry the server's own task numbers, so check the class too.
+        if header.classID == 1, let chat = pendingJoins.removeValue(forKey: header.taskNumber) {
+            handleJoinReply(chat: chat, isError: header.errorID != 0, fields: fields)
+            return
+        }
+
         // Otherwise treat it as a server push.
         guard let info = InfoTransaction(rawValue: header.transactionID) else { return }
         switch info {
@@ -237,9 +246,13 @@ public actor HotlineProtocolEngine {
             ))
 
         case .privateChatJoined:
-            guard let ref = fields.first(.chatReference),
-                  let entry = fields.first(.userListEntry),
-                  let user = UserListEntryCodec.decode(entry.data, encoding: stringEncoding) else { return }
+            guard let ref = fields.first(.chatReference) else { return }
+            // heidrun-server packs the user in one field, classic servers
+            // send the same fields as for `userChanged`.
+            let packed = fields.first(.userListEntry)
+                .flatMap { UserListEntryCodec.decode($0.data, encoding: stringEncoding) }
+            guard packed != nil || fields.first(.socket) != nil else { return }
+            let user = packed ?? user(from: fields)
             broadcaster.yield(.privateChatJoined(chat: ChatID(data: ref.data), user: user))
 
         case .privateChatLeft:
@@ -265,15 +278,7 @@ public actor HotlineProtocolEngine {
             broadcaster.yield(.transferQueueUpdated)
 
         case .userChanged:
-            let user = User(
-                socket: fields.uint16(.socket) ?? 0,
-                icon: fields.uint16(.icon) ?? 0,
-                status: UserStatus(rawValue: fields.uint16(.status) ?? 0),
-                privileges: [],
-                nickname: fields.string(.nickname, encoding: stringEncoding) ?? "",
-                emoji: fields.string(.userEmoji, encoding: .utf8)
-            )
-            broadcaster.yield(.userChanged(user: user))
+            broadcaster.yield(.userChanged(user: user(from: fields)))
 
         case .userLeft:
             broadcaster.yield(.userLeft(socket: fields.uint16(.socket) ?? 0))
@@ -306,6 +311,34 @@ public actor HotlineProtocolEngine {
         case .broadcast:
             let text = fields.string(.message, encoding: stringEncoding) ?? ""
             broadcaster.yield(.broadcastReceived(message: text))
+        }
+    }
+
+    /// A user sent as separate fields.
+    private func user(from fields: [PacketField]) -> User {
+        User(
+            socket: fields.uint16(.socket) ?? 0,
+            icon: fields.uint16(.icon) ?? 0,
+            status: UserStatus(rawValue: fields.uint16(.status) ?? 0),
+            privileges: [],
+            nickname: fields.string(.nickname, encoding: stringEncoding) ?? "",
+            emoji: fields.string(.userEmoji, encoding: .utf8)
+        )
+    }
+
+    /// Classic servers answer a join with the members and the topic.
+    private func handleJoinReply(chat: ChatID, isError: Bool, fields: [PacketField]) {
+        guard !isError else {
+            let message = fields.string(.errorMessage, encoding: stringEncoding)
+            broadcaster.yield(.privateChatJoinRefused(chat: chat, message: message))
+            return
+        }
+        for field in fields where field.key == HotlineObjectKey.userListEntry.rawValue {
+            guard let user = UserListEntryCodec.decode(field.data, encoding: stringEncoding) else { continue }
+            broadcaster.yield(.privateChatJoined(chat: chat, user: user))
+        }
+        if let subject = fields.string(.chatSubject, encoding: stringEncoding) {
+            broadcaster.yield(.privateChatSubjectChanged(chat: chat, subject: subject))
         }
     }
 
@@ -374,6 +407,9 @@ public actor HotlineProtocolEngine {
         expectsReply: Bool
     ) async throws -> [PacketField] {
         let taskNumber = nextTaskID()
+        if transactionID == 115, let reference = fields.first(.chatReference) {
+            pendingJoins[taskNumber] = ChatID(data: reference.data)
+        }
         let packet = PacketCodec.encode(
             classID: 0,
             transactionID: transactionID,
