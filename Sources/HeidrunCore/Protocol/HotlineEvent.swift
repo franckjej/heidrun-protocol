@@ -29,6 +29,9 @@ public enum HotlineEvent: Sendable, Hashable {
     /// Someone joined a private chat we're in.
     case privateChatJoined(chat: ChatID, user: User)
 
+    /// The server refused our request to join a private chat.
+    case privateChatJoinRefused(chat: ChatID, message: String?)
+
     /// Someone left a private chat we're in.
     case privateChatLeft(chat: ChatID, socket: UInt16)
 

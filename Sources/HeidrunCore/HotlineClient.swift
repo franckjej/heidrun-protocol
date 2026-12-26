@@ -234,7 +234,8 @@ public protocol HotlineClient: Sendable {
     /// Open a private chat with another user.
     func createPrivateChat(with socket: UInt16) async throws -> ChatID
 
-    /// Accept an invitation to a private chat.
+    /// Accept an invitation to a private chat. Returns once sent: members
+    /// and topic arrive as events, a refusal as `privateChatJoinRefused`.
     func joinPrivateChat(_ chat: ChatID) async throws
 
     /// Decline an invitation to a private chat.
