@@ -20,31 +20,67 @@ extension HotlineNetworkClient {
         dataForkOffset: UInt32,
         resourceForkOffset: UInt32
     ) async throws -> TransferHandle {
-        // Control channel: transID 202 — downloadFile.
-        // Attach the 74-byte resume blob (objID 203) only when at least
-        // one fork has an offset > 0 — bare downloads omit the field
-        // entirely, matching HEClient.m line 1597.
-        var fields: [PacketField] = [
-            .string(.fileName, name, encoding: stringEncoding),
-            .path(.filePath, path, encoding: stringEncoding)
-        ]
-        let resume = ResumeInfo(
-            dataForkOffset: dataForkOffset,
+        try await requestDownload(
+            at: path,
+            name: name,
+            dataForkOffset: UInt64(dataForkOffset),
             resourceForkOffset: resourceForkOffset
         )
-        if !resume.isFresh {
-            fields.append(PacketField(
-                key: .fileResumeInfo,
-                data: ResumeInfoCodec.encode(resume)
-            ))
-            // Large-file extension: carry a 64-bit resume offset alongside
-            // the legacy 74-byte blob when it exceeds the 32-bit cap. The
-            // ≤4 GiB path is byte-identical (the field is omitted).
-            let offset64 = UInt64(dataForkOffset)
-            if largeFilesEnabled && offset64 > 0xFFFF_FFFF {
-                fields.append(.uint64(.offset64, offset64))
-            }
+    }
+
+    public func startDownload(
+        at path: RemotePath,
+        name: String,
+        resumingAt dataForkOffset: UInt64
+    ) async throws -> TransferHandle {
+        try await requestDownload(at: path, name: name, dataForkOffset: dataForkOffset, resourceForkOffset: 0)
+    }
+
+    /// Assemble the TX 202 (downloadFile) request fields. The 74-byte
+    /// resume blob (objID 203) goes out only when a fork has an offset,
+    /// matching HEClient.m line 1597. A data-fork offset over 32 bits
+    /// rides `offset64` beside the clamped blob.
+    static func downloadRequestFields(
+        path: RemotePath,
+        name: String,
+        dataForkOffset: UInt64,
+        resourceForkOffset: UInt32,
+        largeFiles: Bool,
+        encoding: String.Encoding
+    ) throws -> [PacketField] {
+        var fields: [PacketField] = [
+            .string(.fileName, name, encoding: encoding),
+            .path(.filePath, path, encoding: encoding)
+        ]
+        let resume = ResumeInfo(
+            dataForkOffset: UInt32(clamping: dataForkOffset),
+            resourceForkOffset: resourceForkOffset
+        )
+        guard !resume.isFresh else { return fields }
+        fields.append(PacketField(key: .fileResumeInfo, data: ResumeInfoCodec.encode(resume)))
+        if dataForkOffset > 0xFFFF_FFFF {
+            // The clamped offset alone would resume at the wrong byte.
+            guard largeFiles else { throw HotlineError.notImplemented }
+            fields.append(.uint64(.offset64, dataForkOffset))
         }
+        return fields
+    }
+
+    private func requestDownload(
+        at path: RemotePath,
+        name: String,
+        dataForkOffset: UInt64,
+        resourceForkOffset: UInt32
+    ) async throws -> TransferHandle {
+        // Control channel: transID 202 — downloadFile.
+        let fields = try Self.downloadRequestFields(
+            path: path,
+            name: name,
+            dataForkOffset: dataForkOffset,
+            resourceForkOffset: resourceForkOffset,
+            largeFiles: largeFilesEnabled,
+            encoding: stringEncoding
+        )
         let reply = try await sendExpectingReply(
             transactionID: 202,
             fields: fields

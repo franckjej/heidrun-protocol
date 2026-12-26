@@ -314,7 +314,7 @@ download of a > 4 GiB file round-trips.
 | Upload File | 203 | client sends `xferSize64`; **> 4 GiB uploads ship the raw data fork** (no FILP/INFO/DATA/MACR wrapper) — so a > 4 GiB upload is **data-fork only** (no resource fork) |
 | Get File Info | 206 | append `fileSize64` |
 
-Resume offsets > 4 GiB ride `offset64` (`0x01F2`); the legacy `fileResumeInfo`
+Resume offsets > 4 GiB ride `offset64` (`0x01F2`, sent by the client since v1.3.0); the legacy `fileResumeInfo`
 structure stays 32-bit. **Folder** transfers (210 / 213) are 64-bit as of rc30:
 the folder stream's per-item size prefix widens to 8 bytes (UInt64) when the
 session negotiated large files (4 bytes otherwise), and the reply/request carry
